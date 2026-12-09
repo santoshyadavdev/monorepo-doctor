@@ -4,6 +4,17 @@ name: release
 # It bumps every manifest listed in .version-bump.json, re-runs the checks,
 # commits to master, tags vX.Y.Z and publishes a GitHub release with one
 # .skill bundle per skill attached.
+#
+# If a run pushed the tag but failed before the release was complete, run it
+# again: scripts/release-plan.sh sees the tag on the release commit and only
+# rebuilds and publishes that version (the bump input is ignored).
+#
+# Jobs are split so third-party code never runs with write access:
+#   plan    (read)  decides release or resume, and the version
+#   verify  (read)  checks, tests and the npm-installed Claude validator; its
+#                   files are thrown away
+#   publish (write) re-applies the bump itself, builds the bundles with zip,
+#                   pushes and releases; runs only git, zip, gh and our script
 on:
   workflow_dispatch:
     inputs:
@@ -18,7 +29,7 @@ on:
         required: false
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
@@ -26,41 +37,83 @@ concurrency:
 
 env:
   CLAUDE_CODE_VERSION: 2.1.337
+  BUMP: ${{ inputs.version || inputs.bump }}
 
 jobs:
-  release:
+  plan:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      version: ${{ steps.plan.outputs.version }}
+      ref: ${{ steps.plan.outputs.ref }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Git identity
-        run: |
-          git config --global user.name 'github-actions[bot]'
-          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
-
-      - name: Bump version
-        id: bump
+      - id: plan
         env:
-          BUMP: ${{ inputs.version || inputs.bump }}
-        run: |
-          node scripts/bump-version.mjs "$BUMP"
-          V=$(node scripts/bump-version.mjs --current)
-          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
-            echo "::error::tag v$V already exists"; exit 1
-          fi
-          echo "version=$V" >> "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/release-plan.sh "$BUMP" | tee -a "$GITHUB_OUTPUT"
 
+  verify:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Apply bump
+        if: needs.plan.outputs.mode == 'release'
+        run: node scripts/bump-version.mjs "$BUMP"
+      - name: Version matches plan
+        env:
+          V: ${{ needs.plan.outputs.version }}
+        run: test "$(node scripts/bump-version.mjs --current)" = "$V"
+      - name: Git identity for test fixtures
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
       - name: Checks
         run: |
           node scripts/check-skill.mjs
           node scripts/bump-version.mjs --check
           node --test scripts/*.test.mjs
           npx -y "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" plugin validate --strict .
+
+  publish:
+    needs: [plan, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      MODE: ${{ needs.plan.outputs.mode }}
+      V: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Bump, commit, tag and push
+        if: env.MODE == 'release'
+        run: |
+          node scripts/bump-version.mjs "$BUMP"
+          test "$(node scripts/bump-version.mjs --current)" = "$V"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -am "release: v$V"
+          git tag -a "v$V" -m "v$V"
+          git push --atomic origin HEAD:master "refs/tags/v$V"
 
       - name: Build .skill bundles
         run: |
@@ -72,16 +125,12 @@ jobs:
           done
           ls -l "$RUNNER_TEMP/dist"
 
-      - name: Commit, tag and push
-        env:
-          V: ${{ steps.bump.outputs.version }}
-        run: |
-          git commit -am "release: v$V"
-          git tag -a "v$V" -m "v$V"
-          git push --atomic origin HEAD:master "refs/tags/v$V"
-
       - name: GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-          V: ${{ steps.bump.outputs.version }}
-        run: gh release create "v$V" "$RUNNER_TEMP"/dist/*.skill --verify-tag --generate-notes --title "v$V"
+        run: |
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release upload "v$V" "$RUNNER_TEMP"/dist/*.skill --clobber
+          else
+            gh release create "v$V" "$RUNNER_TEMP"/dist/*.skill --verify-tag --generate-notes --title "v$V"
+          fi
