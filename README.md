@@ -117,6 +117,18 @@ codex plugin add monorepo-doctor@monorepo-doctor
 copilot plugin install santoshyadavdev/monorepo-doctor
 ```
 
+Or add the repository as a marketplace, which makes `copilot plugin update` work:
+
+```bash
+copilot plugin marketplace add santoshyadavdev/monorepo-doctor
+```
+
+```bash
+copilot plugin install monorepo-doctor@monorepo-doctor
+```
+
+Copilot CLI reads the same `.claude-plugin/` manifests as Claude Code. For Copilot in VS Code or the Copilot coding agent, use `npx skills add` below or copy the skills into `.github/skills/` (see manual installation).
+
 **Antigravity**
 
 ```bash
@@ -403,7 +415,7 @@ The site is deployed to Cloudflare Workers (static assets) by Workers Builds, co
 
 ### Plugin manifests and releases
 
-One `skills/` folder serves every agent. Each agent reads its own manifest at the repository root: `.claude-plugin/` (Claude Code and Copilot CLI), `.codex-plugin/` and `.agents/plugins/marketplace.json` (Codex), `.antigravity-plugin/`, `.cursor-plugin/` and `gemini-extension.json`. The icon is in `assets/`.
+One `skills/` folder serves every agent. Each agent reads its own manifest at the repository root: `.claude-plugin/` (Claude Code and Copilot CLI, verified with Copilot CLI 1.0.114), `.codex-plugin/` and `.agents/plugins/marketplace.json` (Codex), `.antigravity-plugin/`, `.cursor-plugin/` and `gemini-extension.json`. The icon is in `assets/`.
 
 The version appears in every manifest. `.version-bump.json` lists each place, and `pnpm check` fails if any of them disagrees with `package.json`. To bump locally, run `pnpm bump patch` (or `minor`, `major`, or an exact `X.Y.Z`).
 
