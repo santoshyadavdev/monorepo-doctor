@@ -25,6 +25,63 @@ npx skills add santoshyadavdev/monorepo-doctor --skill monorepo-boundaries-clean
 npx skills add santoshyadavdev/monorepo-doctor --skill polyrepo-tax
 ```
 
+### Plugins for your agent
+
+The repository is also a plugin for several coding agents. A plugin install gets all three skills and updates through the agent's own plugin commands. Install separately for each agent you use.
+
+**Claude Code**
+
+```text
+/plugin marketplace add santoshyadavdev/monorepo-doctor
+/plugin install monorepo-doctor@monorepo-doctor
+```
+
+**Codex CLI**
+
+```bash
+codex plugin marketplace add santoshyadavdev/monorepo-doctor
+codex plugin add monorepo-doctor@monorepo-doctor
+```
+
+**GitHub Copilot CLI**
+
+```bash
+copilot plugin marketplace add santoshyadavdev/monorepo-doctor
+copilot plugin install monorepo-doctor@monorepo-doctor
+```
+
+Or in one step, without the marketplace: `copilot plugin install santoshyadavdev/monorepo-doctor`.
+
+**Antigravity**
+
+```bash
+agy plugin install https://github.com/santoshyadavdev/monorepo-doctor
+```
+
+**Gemini CLI**
+
+```bash
+gemini extensions install https://github.com/santoshyadavdev/monorepo-doctor
+```
+
+**Claude.ai and the Claude desktop app**
+
+Download the `.skill` bundle for each skill from the latest [GitHub release](https://github.com/santoshyadavdev/monorepo-doctor/releases) and upload it in Claude's skills settings.
+
+**Cursor, OpenCode, Copilot in VS Code and other agents**
+
+Use `npx skills add` above, or the manual install below.
+
+| Agent | Manifest it reads |
+|---|---|
+| Claude Code, Copilot CLI | `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` |
+| Codex | `.codex-plugin/plugin.json`, `.agents/plugins/marketplace.json` |
+| Antigravity | `.antigravity-plugin/plugin.json` |
+| Cursor | `.cursor-plugin/plugin.json` |
+| Gemini CLI | `gemini-extension.json` |
+
+Every manifest points at the same `skills/` folder and carries the same version, so all agents get the same release.
+
 ### Manual install
 
 Copy `skills/monorepo-doctor`, `skills/monorepo-boundaries-cleanup` or `skills/polyrepo-tax` (including its `scripts/` folder) from the [repository](https://github.com/santoshyadavdev/monorepo-doctor) into one of:

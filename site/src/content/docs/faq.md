@@ -37,7 +37,7 @@ It's recommended, not required. Without `node_modules` or a local `nx`/`turbo`, 
 
 ## Is it published to npm?
 
-No. Skills are installed from GitHub with `npx skills add santoshyadavdev/monorepo-doctor`, or by copying the skill directory.
+No. Skills are installed from GitHub: as a plugin for Claude Code, Codex, Copilot CLI, Antigravity or Gemini CLI (see [Plugins for your agent](/getting-started/#plugins-for-your-agent)), with `npx skills add santoshyadavdev/monorepo-doctor`, or by copying the skill directory. Each GitHub release also attaches a `.skill` bundle per skill.
 
 ## Why did it skip something I expected it to flag?
 
