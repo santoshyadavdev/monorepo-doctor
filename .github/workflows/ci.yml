@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned so a new CLI release cannot change what passes. Bump deliberately.
+  CLAUDE_CODE_VERSION: 2.1.337
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Git identity for test fixtures
+        run: |
+          git config --global user.name ci
+          git config --global user.email ci@example.com
+      - name: Skill format and manifest versions
+        run: node scripts/check-skill.mjs && node scripts/bump-version.mjs --check
+      - name: Tests
+        run: node --test scripts/*.test.mjs
+      - name: Claude plugin and marketplace validation
+        run: |
+          npx -y "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" plugin validate --strict .
+          npx -y "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" plugin validate --strict .claude-plugin/plugin.json

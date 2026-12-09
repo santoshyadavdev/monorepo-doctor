@@ -1,0 +1,87 @@
+name: release
+
+# Run from the Actions tab: pick patch, minor or major (or type an exact version).
+# It bumps every manifest listed in .version-bump.json, re-runs the checks,
+# commits to master, tags vX.Y.Z and publishes a GitHub release with one
+# .skill bundle per skill attached.
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      version:
+        description: Exact version instead (X.Y.Z, optional)
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CLAUDE_CODE_VERSION: 2.1.337
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Git identity
+        run: |
+          git config --global user.name 'github-actions[bot]'
+          git config --global user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Bump version
+        id: bump
+        env:
+          BUMP: ${{ inputs.version || inputs.bump }}
+        run: |
+          node scripts/bump-version.mjs "$BUMP"
+          V=$(node scripts/bump-version.mjs --current)
+          if git rev-parse -q --verify "refs/tags/v$V" >/dev/null; then
+            echo "::error::tag v$V already exists"; exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Checks
+        run: |
+          node scripts/check-skill.mjs
+          node scripts/bump-version.mjs --check
+          node --test scripts/*.test.mjs
+          npx -y "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" plugin validate --strict .
+
+      - name: Build .skill bundles
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          cd skills
+          for s in */; do
+            s=${s%/}
+            zip -qr "$RUNNER_TEMP/dist/$s.skill" "$s" -x '*/node_modules/*' '*.DS_Store'
+          done
+          ls -l "$RUNNER_TEMP/dist"
+
+      - name: Commit, tag and push
+        env:
+          V: ${{ steps.bump.outputs.version }}
+        run: |
+          git commit -am "release: v$V"
+          git tag -a "v$V" -m "v$V"
+          git push --atomic origin HEAD:master "refs/tags/v$V"
+
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.bump.outputs.version }}
+        run: gh release create "v$V" "$RUNNER_TEMP"/dist/*.skill --verify-tag --generate-notes --title "v$V"

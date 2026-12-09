@@ -1,6 +1,7 @@
 {
   "name": "monorepo-doctor",
   "private": true,
+  "version": "0.1.0",
   "type": "module",
   "description": "Agent skills for JS/TS monorepos and limited Bazel target audits: monorepo-doctor checks boundaries, cycles, caching, CI coverage and test leakage; monorepo-boundaries-cleanup pays boundary violations down in small PRs; polyrepo-tax prices what a polyrepo setup costs and plans the migration.",
   "homepage": "https://monorepo-skills.dev",
@@ -9,6 +10,7 @@
   "packageManager": "pnpm@12.16.1",
   "scripts": {
     "test": "node --test scripts/*.test.mjs",
-    "check": "node scripts/check-skill.mjs"
+    "check": "node scripts/check-skill.mjs && node scripts/bump-version.mjs --check",
+    "bump": "node scripts/bump-version.mjs"
   }
 }

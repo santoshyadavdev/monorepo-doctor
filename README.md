@@ -92,13 +92,52 @@ See the [caching guide](https://monorepo-skills.dev/guides/caching-and-stale-res
 
 ## Install
 
-Install from the repository with:
+The repository is a plugin for several coding agents. Each install below gets all three skills; install separately for each agent you use.
+
+**Claude Code**
+
+```text
+/plugin marketplace add santoshyadavdev/monorepo-doctor
+/plugin install monorepo-doctor@monorepo-doctor
+```
+
+**Codex CLI**
+
+```bash
+codex plugin marketplace add santoshyadavdev/monorepo-doctor
+```
+
+```bash
+codex plugin add monorepo-doctor@monorepo-doctor
+```
+
+**GitHub Copilot CLI**
+
+```bash
+copilot plugin install santoshyadavdev/monorepo-doctor
+```
+
+**Antigravity**
+
+```bash
+agy plugin install https://github.com/santoshyadavdev/monorepo-doctor
+```
+
+**Gemini CLI**
+
+```bash
+gemini extensions install https://github.com/santoshyadavdev/monorepo-doctor
+```
+
+**Any agent with a skills folder** (Cursor, OpenCode and others):
 
 ```bash
 npx skills add santoshyadavdev/monorepo-doctor
 ```
 
-The CLI lets you pick which skills to install. To install one directly, add `--skill monorepo-doctor`, `--skill monorepo-boundaries-cleanup` or `--skill polyrepo-tax`.
+The `skills` CLI lets you pick which skills to install. To install one directly, add `--skill monorepo-doctor`, `--skill monorepo-boundaries-cleanup` or `--skill polyrepo-tax`.
+
+Each [GitHub release](https://github.com/santoshyadavdev/monorepo-doctor/releases) also attaches one `.skill` bundle per skill, for uploading in Claude.ai or the Claude desktop app.
 
 The skills are also listed on prompts.chat, where you can browse the files or download a `.skill` bundle: [Monorepo Doctor](https://prompts.chat/prompts/cmwwa5nj10001l607rfvo2qna_monorepo-doctor), [Monorepo Boundaries Cleanup](https://prompts.chat/prompts/cmwwd00670005lc07qteaxwrw_monorepo-boundaries-cleanup) and [Polyrepo Tax](https://prompts.chat/prompts/cmwxjvntb0005le071hxu4bn4_polyrepo-tax). The copies on prompts.chat are updated by hand, so this repository is the source of truth.
 
@@ -361,3 +400,11 @@ cd site && pnpm install --frozen-lockfile && pnpm run dev
 ```
 
 The site is deployed to Cloudflare Workers (static assets) by Workers Builds, configured in `site/wrangler.jsonc`. `.github/workflows/docs.yml` only runs a build check.
+
+### Plugin manifests and releases
+
+One `skills/` folder serves every agent. Each agent reads its own manifest at the repository root: `.claude-plugin/` (Claude Code and Copilot CLI), `.codex-plugin/` and `.agents/plugins/marketplace.json` (Codex), `.antigravity-plugin/`, `.cursor-plugin/` and `gemini-extension.json`. The icon is in `assets/`.
+
+The version appears in every manifest. `.version-bump.json` lists each place, and `pnpm check` fails if any of them disagrees with `package.json`. To bump locally, run `pnpm bump patch` (or `minor`, `major`, or an exact `X.Y.Z`).
+
+To release, run the **release** workflow from the Actions tab on `master` and pick the bump. It updates every manifest, runs the checks, the tests and `claude plugin validate --strict`, commits `release: vX.Y.Z` to `master`, tags it, and publishes a GitHub release with a `.skill` bundle per skill attached.
