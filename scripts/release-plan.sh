@@ -14,11 +14,21 @@ set -euo pipefail
 
 bump=${1:?usage: release-plan.sh patch|minor|major|X.Y.Z}
 cur=$(node scripts/bump-version.mjs --current)
-skills=$(find skills -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
 
 if tag_sha=$(git rev-parse -q --verify "refs/tags/v$cur^{commit}"); then
-  assets=$(gh release view "v$cur" --json assets \
-    --jq '[.assets[].name | select(endswith(".skill"))] | length' 2>/dev/null || echo 0)
+  # Bundles expected = skill folders in the tagged tree, not the current checkout.
+  skills=$(git ls-tree -d --name-only "$tag_sha" skills/ | wc -l | tr -d ' ')
+  if assets=$(gh release view "v$cur" --json assets \
+      --jq '[.assets[].name | select(endswith(".skill"))] | length' 2>"$work/gh.err"); then
+    :
+  elif grep -q 'release not found' "$work/gh.err"; then
+    assets=0
+  else
+    echo "::error::could not read GitHub release v$cur: $(cat "$work/gh.err")" >&2
+    exit 1
+  fi
   if [ "$assets" -lt "$skills" ]; then
     subject=$(git show -s --format=%s "$tag_sha")
     tagged=$(git show "$tag_sha:package.json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).version))')
@@ -32,8 +42,6 @@ if tag_sha=$(git rev-parse -q --verify "refs/tags/v$cur^{commit}"); then
   fi
 fi
 
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 git archive HEAD package.json .version-bump.json $(node -p 'require("./.version-bump.json").files.map(f=>f.path).join(" ")') scripts/bump-version.mjs | tar -x -C "$work"
 next=$(cd "$work" && node scripts/bump-version.mjs "$bump" >/dev/null && node scripts/bump-version.mjs --current)
 if git rev-parse -q --verify "refs/tags/v$next" >/dev/null; then

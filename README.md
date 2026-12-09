@@ -419,4 +419,20 @@ One `skills/` folder serves every agent. Each agent reads its own manifest at th
 
 The version appears in every manifest. `.version-bump.json` lists each place, and `pnpm check` fails if any of them disagrees with `package.json`. To bump locally, run `pnpm bump patch` (or `minor`, `major`, or an exact `X.Y.Z`).
 
-To release, run the **release** workflow from the Actions tab on `master` and pick the bump. It updates every manifest, runs the checks, the tests and `claude plugin validate --strict`, commits `release: vX.Y.Z` to `master`, tags it, and publishes a GitHub release with a `.skill` bundle per skill attached. If a run fails after pushing the tag, run the workflow again: it finds the tag on the `release: vX.Y.Z` commit and only rebuilds and publishes that release. A tag on any other commit stops the run. The npm-installed validator runs in a read-only job; only the publish job, which runs git, zip, gh and `scripts/bump-version.mjs`, can push.
+To release, run the **release** workflow from the Actions tab on `master` and pick the bump. It updates every manifest, runs the checks, the tests and `claude plugin validate --strict`, commits `release: vX.Y.Z` to `master`, tags it, and publishes a GitHub release with a `.skill` bundle per skill attached. The npm-installed validator runs in a read-only job; only the publish job, which runs git, zip, gh and `scripts/bump-version.mjs`, can push.
+
+If a run fails after pushing the tag, start a **new** run of the release workflow on `master` from the Actions tab (Run workflow). Don't use GitHub's **Re-run jobs**: it replays the failed run's original commit and release plan. The new run finds the tag on the `release: vX.Y.Z` commit and only rebuilds and publishes that release; the bump input is ignored. A tag on any other commit stops the run.
+
+Resuming only works while the failed version is still the version in `package.json` on `master`. If a newer bump has been committed since, the workflow targets the newer version and leaves the older release incomplete. Finish the older one by hand, with the same steps the workflow runs:
+
+```bash
+git checkout vX.Y.Z
+mkdir -p dist && (cd skills && for s in */; do s=${s%/}; zip -qr "../dist/$s.skill" "$s" -x '*/node_modules/*' '*.DS_Store'; done)
+if gh release view vX.Y.Z >/dev/null 2>&1; then
+  gh release upload vX.Y.Z dist/*.skill --clobber
+else
+  gh release create vX.Y.Z dist/*.skill --verify-tag --generate-notes --title vX.Y.Z
+fi
+git checkout master && rm -rf dist
+```
+
