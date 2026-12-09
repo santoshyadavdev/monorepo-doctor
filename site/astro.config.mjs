@@ -14,6 +14,7 @@ export default defineConfig({
   integrations: [
     starlight({
       title: 'Monorepo Skills',
+      customCss: ['./src/styles/custom.css'],
       description:
         'Agent skills for JS/TS monorepos and limited Bazel target audits: find boundaries, cycles, caching, CI coverage and test leakage issues, then pay boundary violations down.',
       logo: { src: './public/brand-icon.svg', replacesTitle: false },
