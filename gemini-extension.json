@@ -1,0 +1,5 @@
+{
+  "name": "monorepo-doctor",
+  "description": "Agent skills for JS/TS monorepos and Bazel target audits: monorepo-doctor audits boundaries, cycles, caching, CI coverage and test leakage; monorepo-boundaries-cleanup pays boundary violations down in small PRs; polyrepo-tax prices a polyrepo setup and plans the migration.",
+  "version": "0.1.0"
+}

@@ -10,6 +10,10 @@ hero:
     - text: Get started
       link: /getting-started/
       icon: right-arrow
+    - text: Install as a plugin
+      link: /getting-started/#plugins-for-your-agent
+      icon: puzzle
+      variant: secondary
     - text: Copy-paste prompts
       link: /prompts/packages-depending-on-apps/
       icon: pencil
@@ -29,6 +33,12 @@ import { Card, CardGrid, LinkCard } from '@astrojs/starlight/components';
 ```bash
 npx skills add santoshyadavdev/monorepo-doctor
 ```
+
+<LinkCard
+  title="Install as a plugin for your agent"
+  description="One command for Claude Code, Codex, Copilot CLI, Antigravity or Gemini CLI. All three skills, updated through your agent's plugin manager."
+  href="/getting-started/#plugins-for-your-agent"
+/>
 
 <CardGrid>
   <Card title="monorepo-doctor — audit" icon="magnifier">

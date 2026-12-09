@@ -1,0 +1,28 @@
+{
+  "name": "monorepo-doctor",
+  "displayName": "Monorepo Doctor",
+  "version": "0.1.0",
+  "description": "Agent skills for JS/TS monorepos and Bazel target audits: monorepo-doctor audits boundaries, cycles, caching, CI coverage and test leakage; monorepo-boundaries-cleanup pays boundary violations down in small PRs; polyrepo-tax prices a polyrepo setup and plans the migration.",
+  "logo": "assets/icon.png",
+  "suggestedPrompts": [
+    "Audit this monorepo for boundary violations",
+    "What is our polyrepo setup costing us?"
+  ],
+  "category": "Developer Tools",
+  "keywords": [
+    "monorepo",
+    "nx",
+    "turborepo",
+    "bazel",
+    "boundaries",
+    "polyrepo",
+    "skills"
+  ],
+  "author": {
+    "name": "Santosh Yadav",
+    "url": "https://github.com/santoshyadavdev"
+  },
+  "homepage": "https://monorepo-skills.dev",
+  "repository": "https://github.com/santoshyadavdev/monorepo-doctor",
+  "license": "MIT"
+}

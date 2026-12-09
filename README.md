@@ -92,13 +92,64 @@ See the [caching guide](https://monorepo-skills.dev/guides/caching-and-stale-res
 
 ## Install
 
-Install from the repository with:
+The repository is a plugin for several coding agents. Each install below gets all three skills; install separately for each agent you use.
+
+**Claude Code**
+
+```text
+/plugin marketplace add santoshyadavdev/monorepo-doctor
+/plugin install monorepo-doctor@monorepo-doctor
+```
+
+**Codex CLI**
+
+```bash
+codex plugin marketplace add santoshyadavdev/monorepo-doctor
+```
+
+```bash
+codex plugin add monorepo-doctor@monorepo-doctor
+```
+
+**GitHub Copilot CLI**
+
+```bash
+copilot plugin install santoshyadavdev/monorepo-doctor
+```
+
+Or add the repository as a marketplace, which makes `copilot plugin update` work:
+
+```bash
+copilot plugin marketplace add santoshyadavdev/monorepo-doctor
+```
+
+```bash
+copilot plugin install monorepo-doctor@monorepo-doctor
+```
+
+Copilot CLI reads the same `.claude-plugin/` manifests as Claude Code. For Copilot in VS Code or the Copilot coding agent, use `npx skills add` below or copy the skills into `.github/skills/` (see manual installation).
+
+**Antigravity**
+
+```bash
+agy plugin install https://github.com/santoshyadavdev/monorepo-doctor
+```
+
+**Gemini CLI**
+
+```bash
+gemini extensions install https://github.com/santoshyadavdev/monorepo-doctor
+```
+
+**Any agent with a skills folder** (Cursor, OpenCode and others):
 
 ```bash
 npx skills add santoshyadavdev/monorepo-doctor
 ```
 
-The CLI lets you pick which skills to install. To install one directly, add `--skill monorepo-doctor`, `--skill monorepo-boundaries-cleanup` or `--skill polyrepo-tax`.
+The `skills` CLI lets you pick which skills to install. To install one directly, add `--skill monorepo-doctor`, `--skill monorepo-boundaries-cleanup` or `--skill polyrepo-tax`.
+
+Each [GitHub release](https://github.com/santoshyadavdev/monorepo-doctor/releases) also attaches one `.skill` bundle per skill, for uploading in Claude.ai or the Claude desktop app.
 
 The skills are also listed on prompts.chat, where you can browse the files or download a `.skill` bundle: [Monorepo Doctor](https://prompts.chat/prompts/cmwwa5nj10001l607rfvo2qna_monorepo-doctor), [Monorepo Boundaries Cleanup](https://prompts.chat/prompts/cmwwd00670005lc07qteaxwrw_monorepo-boundaries-cleanup) and [Polyrepo Tax](https://prompts.chat/prompts/cmwxjvntb0005le071hxu4bn4_polyrepo-tax). The copies on prompts.chat are updated by hand, so this repository is the source of truth.
 
@@ -361,3 +412,27 @@ cd site && pnpm install --frozen-lockfile && pnpm run dev
 ```
 
 The site is deployed to Cloudflare Workers (static assets) by Workers Builds, configured in `site/wrangler.jsonc`. `.github/workflows/docs.yml` only runs a build check.
+
+### Plugin manifests and releases
+
+One `skills/` folder serves every agent. Each agent reads its own manifest at the repository root: `.claude-plugin/` (Claude Code and Copilot CLI, verified with Copilot CLI 1.0.114), `.codex-plugin/` and `.agents/plugins/marketplace.json` (Codex), `.antigravity-plugin/`, `.cursor-plugin/` and `gemini-extension.json`. The icon is in `assets/`.
+
+The version appears in every manifest. `.version-bump.json` lists each place, and `pnpm check` fails if any of them disagrees with `package.json`. To bump locally, run `pnpm bump patch` (or `minor`, `major`, or an exact `X.Y.Z`).
+
+To release, run the **release** workflow from the Actions tab on `master` and pick the bump. It updates every manifest, runs the checks, the tests and `claude plugin validate --strict`, commits `release: vX.Y.Z` to `master`, tags it, and publishes a GitHub release with a `.skill` bundle per skill attached. The npm-installed validator runs in a read-only job; only the publish job, which runs git, zip, gh and `scripts/bump-version.mjs`, can push.
+
+If a run fails after pushing the tag, start a **new** run of the release workflow on `master` from the Actions tab (Run workflow). Don't use GitHub's **Re-run jobs**: it replays the failed run's original commit and release plan. The new run finds the tag on the `release: vX.Y.Z` commit and only rebuilds and publishes that release; the bump input is ignored. A tag on any other commit stops the run.
+
+Resuming only works while the failed version is still the version in `package.json` on `master`. If a newer bump has been committed since, the workflow targets the newer version and leaves the older release incomplete. Finish the older one by hand, with the same steps the workflow runs:
+
+```bash
+git checkout vX.Y.Z
+mkdir -p dist && (cd skills && for s in */; do s=${s%/}; zip -qr "../dist/$s.skill" "$s" -x '*/node_modules/*' '*.DS_Store'; done)
+if gh release view vX.Y.Z >/dev/null 2>&1; then
+  gh release upload vX.Y.Z dist/*.skill --clobber
+else
+  gh release create vX.Y.Z dist/*.skill --verify-tag --generate-notes --title vX.Y.Z
+fi
+git checkout master && rm -rf dist
+```
+
