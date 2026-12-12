@@ -8,7 +8,7 @@ import { analyze, renderMarkdown, toolOptions, whyMigrate, MONOREPO_TOOLS, isFix
 import { renderHtml, markdownToHtml, independentSignals, toolSources } from '../skills/polyrepo-tax/scripts/render-html.mjs';
 import { monthRanges, completeRanges, fetchRepo } from '../skills/polyrepo-tax/scripts/fetch-ci.mjs';
 import { makeFixture } from '../fixtures/polyrepo/make-fixture.mjs';
-import { session, orientTokens, tokenCost, resolveAgentConfig, isAgentCommit, agentEvents, DEFAULT_AGENT_ASSUMPTIONS } from '../skills/polyrepo-tax/scripts/agent-cost.mjs';
+import { session, orientTokens, tokenCost, sum, resolveAgentConfig, isAgentCommit, agentEvents, DEFAULT_AGENT_ASSUMPTIONS } from '../skills/polyrepo-tax/scripts/agent-cost.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'polyrepo-tax-'));
 const { repos } = makeFixture(root);
@@ -183,10 +183,60 @@ test('agent tax: every driver priced, monorepo cheaper for the shared-API task, 
   assert.equal(haiku.cost.expected.totals.cost, e.totals.cost, 'the human tax is unchanged');
 });
 
-test('coordination overhead never goes negative, even when the monorepo context is very noisy', () => {
-  const cfg = resolveAgentConfig({ assumptions: { monorepoNoiseFactor: 50 } });
-  const t = agentEvents(cfg, () => 100).coordination(['a', 'b']);
-  for (const v of Object.values(t)) assert.ok(v >= 0);
+test('coordination overhead money is polyCost − monoCost, and zero when the monorepo costs more', () => {
+  const cfg = resolveAgentConfig({});
+  const a = cfg.assumptions;
+  const ev = agentEvents(cfg, () => 100);
+  const poly = tokenCost(session(ev.orient('a'), a.orientTurns, a), cfg) + tokenCost(session(ev.orient('b') + a.handoffReadTokens, a.orientTurns + a.handoffTurns, a), cfg);
+  const mono = tokenCost(session(orientTokens(200, a) * a.monorepoNoiseFactor, a.orientTurns, a), cfg);
+  assert.ok(Math.abs(tokenCost(ev.coordination(['a', 'b']), cfg) - (poly - mono)) < 1e-9, 'fields are not clamped one by one');
+  const noisy = resolveAgentConfig({ assumptions: { monorepoNoiseFactor: 50, handoffReadTokens: 0, handoffTurns: 0 } });
+  assert.equal(tokenCost(agentEvents(noisy, () => 100).coordination(['a', 'b']), noisy), 0);
+});
+
+test('a public package is released in both layouts of the shared-API task', () => {
+  const ev = agentEvents(resolveAgentConfig({}), () => 100);
+  const priv = ev.sharedApiChange('p', ['c']);
+  const pub = ev.sharedApiChange('p', ['c'], { publicPackage: true });
+  assert.deepEqual([priv.monoPrs, pub.monoPrs, pub.mono.sessions], [1, 2, 2]);
+  assert.deepEqual(pub.poly, priv.poly);
+  const r = analyze({ ...config, publicPackages: ['@acme/ui'] });
+  assert.equal(r.agent.tasks[0].publicPackage, true);
+  assert.equal(r.agent.tasks[0].monorepo.prs, 2);
+});
+
+test('agent money keeps its currency: USD unless converted, and only same-currency amounts are compared', () => {
+  const eur = analyze({ ...config, rates: { currency: 'EUR' } });
+  assert.equal(eur.agent.currency, 'USD');
+  const md = renderMarkdown(eur);
+  assert.ok(!md.includes('Token spend is under 5%'), 'USD agent money is not compared with EUR human money');
+  assert.match(md, /\*\*Agent tax in this window \(expected\):\*\* \$\d/);
+  const conv = analyze({ ...config, rates: { currency: 'EUR' }, agent: { usdToCurrency: 0.9 } });
+  assert.equal(conv.agent.currency, 'EUR');
+  const mdConv = renderMarkdown(conv);
+  assert.ok(mdConv.includes('Token spend is under 5%') && mdConv.includes('(USD → EUR)'));
+  assert.match(mdConv, /\*\*Agent tax in this window \(expected\):\*\* EUR \d/);
+  const html = renderHtml(conv);
+  assert.ok(html.includes('(USD → EUR)') && /EUR \d+\.\d\d/.test(html));
+});
+
+test('task labels from manifests stay literal in Markdown', () => {
+  const hostile = structuredClone(report);
+  hostile.agent.tasks[0].task = 'Change the API of [x](http://evil) | **y**';
+  const md = renderMarkdown(hostile);
+  assert.ok(md.includes('Change the API of \\[x\\]\\(http://evil\\) \\| \\*\\*y\\*\\*'));
+});
+
+test('agent sums take arrays, so event counts are not bounded by argument limits', () => {
+  const big = Array.from({ length: 300_000 }, () => ({ sessions: 1, input: 1, cacheWrite: 1, cacheRead: 0, output: 1 }));
+  assert.equal(sum(big).sessions, 300_000);
+});
+
+test('agent-commit detection stays fast on long commit bodies', () => {
+  const body = 'codex '.repeat(200_000);
+  const t0 = Date.now();
+  assert.equal(isAgentCommit({ authorName: 'A', authorEmail: 'a@example.com', body }), false);
+  assert.ok(Date.now() - t0 < 500);
 });
 
 test('markdownToHtml escapes HTML and renders tables and code', () => {

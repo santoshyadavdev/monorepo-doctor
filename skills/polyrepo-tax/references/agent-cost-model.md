@@ -26,7 +26,7 @@ Orienting in a repo (README, AGENTS.md / CLAUDE.md, manifests, file listings) re
 | Internal bump, by a person | One session: orient in the consumer + `bumpReadTokens` over `bumpTurns`. |
 | Internal bump, by a bot | One review session: `botBumpReviewReadTokens` over `botBumpReviewTurns`, no orientation. |
 | Internal release | One session: orient in the producer + `releaseReadTokens` over `releaseTurns`. |
-| Coordinated change across N repos | Overhead only: N sessions (each extra one adds `handoffReadTokens` / `handoffTurns`) minus one monorepo session over the combined code. The change itself costs the same in both layouts and cancels out. Never below zero. |
+| Coordinated change across N repos | Overhead only: N sessions (each extra one adds `handoffReadTokens` / `handoffTurns`) minus one monorepo session over the combined code. The change itself costs the same in both layouts and cancels out. The token difference is kept whole, so its money is exactly the polyrepo cost minus the monorepo cost; when that is not positive, the event counts zero. |
 | Repeated tooling change | One session per extra copy: orient + `toolingReadTokens` over `toolingTurns`. |
 | Boundary bug | The whole investigation, because the bug exists because of the boundary: one session with `bugReadTokens` over `bugTurns` in the first repo, plus a handoff session per other repo. |
 
@@ -38,6 +38,7 @@ For each internal package with consumers among the analysed repos:
 
 - **Polyrepo:** a producer session (orient + `taskChangeReadTokens`), a release session, and per consumer a session that orients, bumps, rebuilds the contract and makes the change (`bumpReadTokens + handoffReadTokens + taskChangeReadTokens`). PRs: 1 change + 1 release + 1 per consumer.
 - **Monorepo:** one session that orients in the combined code (with the noise factor) and makes all the changes: `taskChangeReadTokens` and `taskChangeTurns` per repo. One PR.
+- **Public packages** (in `publicPackages`, also consumed outside the analysed repos) keep releasing after a migration, as in the human model, so the monorepo layout also gets the release session and its PR.
 
 The monorepo session carries a larger context in every turn, so for very wide changes it can cost more tokens than several small sessions. The model computes that rather than assuming the monorepo wins.
 
@@ -55,7 +56,7 @@ The monorepo session carries a larger context in every turn, so for very wide ch
 ```
 
 - `model` picks the list prices built into `scripts/agent-cost.mjs` (`claude-fable-5-2`, `claude-opus-5-5` (default), `claude-sonnet-5-5`, `claude-haiku-5-5`; snapshot date in the report). For any other model or a negotiated rate, give `prices` in USD per million tokens. `--agent-model` on the command line sets `model`.
-- `usdToCurrency` converts token money when `rates.currency` is not USD. Without it, agent money stays in USD.
+- `usdToCurrency` converts token money into `rates.currency`, and the report labels it in that currency. Without it, agent money stays in USD, is labelled USD, and is not compared with the human estimate when that is in another currency. The report prints the rate it used.
 - `assumptions` overrides the defaults below. The report prints the values it used.
 
 | Name | Default | Meaning |

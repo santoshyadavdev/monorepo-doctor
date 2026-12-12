@@ -39,9 +39,10 @@ export const AGENT_SAVINGS = {
 };
 
 // Commits written or co-written by a coding agent, from trailers, footers and author names.
-const AGENT_TRAILER = /co-authored-by:\s*(claude|copilot|cursor|devin|codex|openhands|aider|gemini|jules|amp|windsurf|cline)\b|generated with \[?claude code|🤖 generated with|\bcodex\b.*\bgenerated\b/i;
+const AGENT_TRAILER = /co-authored-by:\s*(claude|copilot|cursor|devin|codex|openhands|aider|gemini|jules|amp|windsurf|cline)\b|generated with \[?claude code|🤖 generated with|\bcodex\b[^\n]{0,80}\bgenerated\b/i;
 const AGENT_AUTHOR = /copilot-swe-agent|copilot\[bot\]|devin-ai-integration|claude\[bot\]|cursor\[bot\]|cursoragent|codex\[bot\]|openhands|google-labs-jules|sweep-ai|aider/i;
-export const isAgentCommit = (c) => AGENT_AUTHOR.test(c.authorName) || AGENT_AUTHOR.test(c.authorEmail) || AGENT_TRAILER.test(c.body ?? '');
+// Trailers and footers sit at the end of the message; scanning only its tail keeps huge bodies cheap.
+export const isAgentCommit = (c) => AGENT_AUTHOR.test(c.authorName) || AGENT_AUTHOR.test(c.authorEmail) || AGENT_TRAILER.test((c.body ?? '').slice(-4000));
 
 export function resolveAgentConfig(agent = {}) {
   const model = agent.model ?? DEFAULT_AGENT_MODEL;
@@ -54,8 +55,9 @@ export function resolveAgentConfig(agent = {}) {
   return {
     model, prices, pricesSource: agent.prices ? 'config' : `Claude API list price, ${AGENT_PRICES_RETRIEVED}`,
     assumptions: { ...DEFAULT_AGENT_ASSUMPTIONS, ...agent.assumptions },
-    // Agent spend is billed in USD; convert only when the user gives a rate.
+    // Agent spend is billed in USD; it is converted (and labelled in the report currency) only when the user gives a rate.
     usdToCurrency: agent.usdToCurrency ?? 1,
+    converted: agent.usdToCurrency !== undefined,
   };
 }
 
@@ -75,19 +77,16 @@ export function session(read, turns, a) {
 }
 
 export const ZERO = { sessions: 0, input: 0, cacheWrite: 0, cacheRead: 0, output: 0 };
-export function add(...xs) {
+// Sums an array of token bundles (an array, not spread arguments, so event counts are unbounded).
+export function sum(xs) {
   const out = { ...ZERO };
   for (const x of xs) for (const k of Object.keys(out)) out[k] += x[k];
   return out;
 }
+export const add = (...xs) => sum(xs);
 export function sub(x, y) {
   const out = {};
-  for (const k of Object.keys(ZERO)) out[k] = Math.max(0, x[k] - y[k]);
-  return out;
-}
-export function scale(x, f) {
-  const out = {};
-  for (const k of Object.keys(ZERO)) out[k] = x[k] * f;
+  for (const k of Object.keys(ZERO)) out[k] = x[k] - y[k];
   return out;
 }
 
@@ -108,27 +107,32 @@ export function agentEvents(cfg, filesOf) {
     botBump: () => session(a.botBumpReviewReadTokens, a.botBumpReviewTurns, a),
     release: (repo) => session(orient(repo) + a.releaseReadTokens, a.orientTurns + a.releaseTurns, a),
     toolingCopy: (repo) => session(orient(repo) + a.toolingReadTokens, a.orientTurns + a.toolingTurns, a),
-    // Overhead only: the change itself costs the same in both layouts and cancels out.
+    // Overhead only: the change itself costs the same in both layouts and cancels out. The difference is
+    // taken whole (not clamped per field) so its money equals polyCost - monoCost; it is zero when the
+    // monorepo session costs as much or more.
     coordination: (repos) => {
-      const poly = add(...repos.map((r, i) => session(orient(r) + (i ? a.handoffReadTokens : 0), a.orientTurns + (i ? a.handoffTurns : 0), a)));
+      const poly = sum(repos.map((r, i) => session(orient(r) + (i ? a.handoffReadTokens : 0), a.orientTurns + (i ? a.handoffTurns : 0), a)));
       const mono = session(orientMany(repos), a.orientTurns, a);
-      return sub(poly, mono);
+      return tokenCost(poly, cfg) > tokenCost(mono, cfg) ? sub(poly, mono) : { ...ZERO };
     },
     // The bug exists because of the boundary, so its whole investigation is counted.
-    bug: (repos) => add(...[...new Set(repos)].map((r, i) => i
+    bug: (repos) => sum([...new Set(repos)].map((r, i) => i
       ? session(orient(r) + a.handoffReadTokens, a.orientTurns + a.handoffTurns, a)
       : session(orient(r) + a.bugReadTokens, a.orientTurns + a.bugTurns, a))),
     // "Change a shared package's API and update every consumer", end to end, in both layouts.
-    sharedApiChange: (producer, consumers) => {
+    // A public package (also consumed outside these repos) is released in both layouts.
+    sharedApiChange: (producer, consumers, { publicPackage = false } = {}) => {
+      const release = session(orient(producer) + a.releaseReadTokens, a.orientTurns + a.releaseTurns, a);
       const poly = add(
         session(orient(producer) + a.taskChangeReadTokens, a.orientTurns + a.taskChangeTurns, a),
-        session(orient(producer) + a.releaseReadTokens, a.orientTurns + a.releaseTurns, a),
+        release,
         ...consumers.map((c) => session(orient(c) + a.bumpReadTokens + a.handoffReadTokens + a.taskChangeReadTokens,
           a.orientTurns + a.bumpTurns + a.handoffTurns + a.taskChangeTurns, a)),
       );
       const all = [producer, ...consumers];
-      const mono = session(orientMany(all) + all.length * a.taskChangeReadTokens, a.orientTurns + all.length * a.taskChangeTurns, a);
-      return { poly, mono, polyPrs: 1 + 1 + consumers.length, monoPrs: 1 };
+      const change = session(orientMany(all) + all.length * a.taskChangeReadTokens, a.orientTurns + all.length * a.taskChangeTurns, a);
+      const mono = publicPackage ? add(change, release) : change;
+      return { poly, mono, polyPrs: 1 + 1 + consumers.length, monoPrs: publicPackage ? 2 : 1 };
     },
   };
 }

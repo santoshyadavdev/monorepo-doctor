@@ -146,7 +146,8 @@ export function renderHtml(r, { plan } = {}) {
   // Agent lens: the same events priced as agent sessions and tokens.
   const ag = r.agent;
   const tok = (n) => (n >= 1e6 ? `${(Math.round(n / 1e5) / 10)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n)));
-  const usd = (n) => `${ag?.usdToCurrency === 1 ? '$' : ''}${Number(n).toFixed(2)}`;
+  // Agent money in its effective currency: USD unless agent.usdToCurrency converted it.
+  const usd = (n) => (ag?.currency && ag.currency !== 'USD' ? `${ag.currency} ${Number(n).toFixed(2)}` : `$${Number(n).toFixed(2)}`);
   const at0 = e.totals.agent;
   const agentHtml = ag && at0 ? `<h2>Agent tax</h2>
 <p class="muted">The same overhead done by a coding agent instead of a person, priced at <code>${esc(ag.model)}</code> (${esc(ag.pricesSource)}: ${esc(ag.prices.input)} input · ${esc(ag.prices.output)} output · ${esc(ag.prices.cacheRead)} cache read · ${esc(ag.prices.cacheWrite)} cache write, USD per million tokens). A second view of the same events, not added to the tax above.</p>
@@ -166,6 +167,7 @@ ${e.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="n">${l.count}</td><
 </tbody></table></div></details>
 <details><summary>Agent assumptions</summary><div class="table-wrap"><table><thead><tr><th>Assumption</th><th class="n">Value</th></tr></thead><tbody>
 ${Object.entries(ag.assumptions).map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td class="n">${esc(v)}</td></tr>`).join('')}
+<tr><td><code>usdToCurrency</code></td><td class="n">${esc(ag.usdToCurrency)} ${ag.currency && ag.currency !== 'USD' ? `(USD → ${esc(ag.currency)})` : '(not set: USD)'}</td></tr>
 </tbody></table></div></details>` : '';
 
   // Drawn with CSS: the half-filled circle glyph renders inconsistently across fonts.
