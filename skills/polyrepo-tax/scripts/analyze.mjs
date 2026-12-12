@@ -4,13 +4,14 @@
 // Usage:
 //   node analyze.mjs --config polyrepo-tax.config.json [--out DIR]
 //   node analyze.mjs ../repo-a ../repo-b [--since 2025-11-25] [--scope @acme/] [--rate 100]
-//                    [--ci-rate 0.008] [--ci ci.json] [--overrides overrides.json] [--out DIR]
+//                    [--ci-rate 0.008] [--ci ci.json] [--overrides overrides.json] [--agent-model claude-opus-5-5] [--out DIR]
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderHtml, independentSignals, toolSources } from './render-html.mjs';
+import { resolveAgentConfig, agentEvents, isAgentCommit, add, tokenCost, roundTokens, ZERO, AGENT_SAVINGS, AGENT_PRICES_RETRIEVED } from './agent-cost.mjs';
 
 export const DEFAULT_ASSUMPTIONS = {
   // Developer hours per event. Every value is user-overridable and printed in the report.
@@ -240,6 +241,7 @@ export function analyze(config) {
   const exclude = new Set(config.overrides?.excludeCommits ?? []);
   const scopes = config.internalScopes ?? [];
   const problems = [];
+  const agentCfg = resolveAgentConfig(config.agent);
 
   const repos = config.repos.map((r) => {
     const p = typeof r === 'string' ? { path: r } : r;
@@ -490,6 +492,8 @@ export function analyze(config) {
       ? { minutesPerCommit: ci.totalMinutes / Math.max(ci.commits ?? landed, 1), source: 'measured', runs: ci.runs ?? null, totalMinutes: ci.totalMinutes }
       : { minutesPerCommit: a.ciMinutesPerCommit, source: 'assumed' };
   }
+  const filesByRepo = new Map(repos.map((r) => [r.name, r.inv.files]));
+  const ag = agentEvents(agentCfg, (repo) => filesByRepo.get(repo));
   const ciMin = (repo, n = 1) => n * (perRepoCi[repo]?.minutesPerCommit ?? a.ciMinutesPerCommit);
   const conf = { low: ['high'], expected: ['high', 'medium'], high: ['high', 'medium', 'low'] };
   // scope: null = every analysed repo (the tax); a Set = only repos that would move (what a migration recovers).
@@ -512,23 +516,28 @@ export function analyze(config) {
     const bumpCommitSet = (list) => [...new Set(list.map((b) => `${b.repo}:${b.sha}`))].map((k) => k.split(':')[0]);
     out.push({ key: 'bumps', label: 'Internal dependency bumps', count: humanBumps.length + botBumps.length,
       hours: humanBumps.length * a.bumpHumanHours + botBumps.length * a.bumpBotHours,
-      ciMinutes: bumpCommitSet(costedBumps).reduce((s, repo) => s + ciMin(repo), 0) });
+      ciMinutes: bumpCommitSet(costedBumps).reduce((s, repo) => s + ciMin(repo), 0),
+      agentTokens: add(ZERO, ...humanBumps.map((b) => ag.humanBump(b.repo)), ...botBumps.map(() => ag.botBump())) });
     const rel = releaseEvents.filter((x) => inScope(scope, x.repo));
     // One CI run per release commit, even when it versions several packages.
     const relCommits = [...new Map(rel.map((x) => [`${x.repo}:${x.sha}`, x.repo])).values()];
     out.push({ key: 'releases', label: 'Internal releases consumed by sibling repos', count: rel.length,
-      hours: rel.length * a.releaseHours, ciMinutes: relCommits.reduce((s, repo) => s + ciMin(repo), 0) });
+      hours: rel.length * a.releaseHours, ciMinutes: relCommits.reduce((s, repo) => s + ciMin(repo), 0),
+      agentTokens: add(ZERO, ...rel.map((x) => ag.release(x.repo))) });
     out.push({ key: 'coordination', label: 'Changes coordinated across repos', count: coordinatedS.length,
       hours: coordinatedS.reduce((s, g) => s + (g.repos.length - 1) * a.coordinationHoursPerExtraRepo, 0),
-      ciMinutes: coordinatedS.reduce((s, g) => s + g.commits.filter((c) => c.repo !== g.commits[0].repo).reduce((t, c) => t + ciMin(c.repo), 0), 0) });
+      ciMinutes: coordinatedS.reduce((s, g) => s + g.commits.filter((c) => c.repo !== g.commits[0].repo).reduce((t, c) => t + ciMin(c.repo), 0), 0),
+      agentTokens: add(ZERO, ...coordinatedS.map((g) => ag.coordination(g.repos))) });
     out.push({ key: 'duplicatedTooling', label: 'Same tooling/dependency maintenance repeated per repo', count: toolingS.length,
       hours: toolingS.reduce((s, g) => s + (g.copies - 1) * (g.bot ? a.bumpBotHours : a.duplicateChangeHoursPerCopy), 0),
-      ciMinutes: toolingS.reduce((s, g) => s + g.commits.filter((c) => c.repo !== g.commits[0].repo).reduce((t, c) => t + ciMin(c.repo), 0), 0) });
+      ciMinutes: toolingS.reduce((s, g) => s + g.commits.filter((c) => c.repo !== g.commits[0].repo).reduce((t, c) => t + ciMin(c.repo), 0), 0),
+      agentTokens: add(ZERO, ...toolingS.flatMap((g) => g.repos.slice(1).map((repo) => ag.toolingCopy(repo)))) });
     for (const cat of ['dependency-regression', 'post-bump-fix', 'fix-propagation', 'duplicated-fix', 'cross-repo-fix']) {
       const list = bugs.filter((b) => b.category === cat && conf[scenario].includes(b.confidence) && (!scope || b.repos.every((x) => scope.has(x))));
       out.push({ key: cat, label: `Bugs: ${cat}`, count: list.length,
         hours: list.reduce((s, b) => s + a.bugHours + (b.copies ? (b.copies - 1) * a.duplicateChangeHoursPerCopy : 0), 0),
-        ciMinutes: list.reduce((s, b) => s + b.commits.filter((c) => !c.evidenceOnly).reduce((t, c) => t + ciMin(c.repo), 0), 0) });
+        ciMinutes: list.reduce((s, b) => s + b.commits.filter((c) => !c.evidenceOnly).reduce((t, c) => t + ciMin(c.repo), 0), 0),
+        agentTokens: add(ZERO, ...list.map((b) => ag.bug(b.repos))) });
     }
     const yearly = 365 / windowDays;
     for (const l of out) {
@@ -536,12 +545,24 @@ export function analyze(config) {
       l.savingsShare = SAVINGS[l.key];
       l.annualCost = l.cost * yearly;
       l.annualSavings = l.annualCost * l.savingsShare;
+      const t = l.agentTokens;
+      const agentCost = tokenCost(t, agentCfg);
+      l.agent = {
+        sessions: t.sessions, inputTokens: Math.round(t.input), outputTokens: Math.round(t.output), tokens: roundTokens(t),
+        cost: agentCost, annualCost: agentCost * yearly, savingsShare: AGENT_SAVINGS[l.key], annualSavings: agentCost * yearly * AGENT_SAVINGS[l.key],
+      };
+      delete l.agentTokens;
     }
     const sum = (f) => out.reduce((s, l) => s + l[f], 0);
+    const asum = (f) => out.reduce((s, l) => s + l.agent[f], 0);
+    const cents = (n) => Math.round(n * 100) / 100;
     return {
-      lines: out.map((l) => ({ ...l, hours: round(l.hours), ciMinutes: Math.round(l.ciMinutes), cost: Math.round(l.cost), annualCost: Math.round(l.annualCost), annualSavings: Math.round(l.annualSavings) })),
+      lines: out.map((l) => ({ ...l, hours: round(l.hours), ciMinutes: Math.round(l.ciMinutes), cost: Math.round(l.cost), annualCost: Math.round(l.annualCost), annualSavings: Math.round(l.annualSavings),
+        agent: { ...l.agent, cost: cents(l.agent.cost), annualCost: cents(l.agent.annualCost), annualSavings: cents(l.agent.annualSavings) } })),
       totals: { hours: round(sum('hours')), ciMinutes: Math.round(sum('ciMinutes')), cost: Math.round(sum('cost')), annualCost: Math.round(sum('annualCost')), annualSavings: Math.round(sum('annualSavings')),
-        devCost: Math.round(sum('hours') * rates.developerHourly), ciCost: Math.round(sum('ciMinutes') * rates.ciPerMinute) },
+        devCost: Math.round(sum('hours') * rates.developerHourly), ciCost: Math.round(sum('ciMinutes') * rates.ciPerMinute),
+        agent: { sessions: asum('sessions'), inputTokens: asum('inputTokens'), outputTokens: asum('outputTokens'),
+          cost: cents(asum('cost')), annualCost: cents(asum('annualCost')), annualSavings: cents(asum('annualSavings')) } },
     };
   };
 
@@ -573,8 +594,9 @@ export function analyze(config) {
   const scenarios = {};
   for (const k of ['low', 'expected', 'high']) {
     const full = lines(k), scoped = lines(k, migrateSet);
-    full.lines.forEach((l, i) => { l.annualSavings = scoped.lines[i].annualSavings; });
+    full.lines.forEach((l, i) => { l.annualSavings = scoped.lines[i].annualSavings; l.agent.annualSavings = scoped.lines[i].agent.annualSavings; });
     full.totals.annualSavings = scoped.totals.annualSavings;
+    full.totals.agent.annualSavings = scoped.totals.agent.annualSavings;
     scenarios[k] = full;
   }
 
@@ -616,6 +638,21 @@ export function analyze(config) {
     return monthly > 0 ? round(migrationCost / monthly) : null;
   };
 
+  // Agent lens: representative tasks in both layouts, and how much of the history agents already wrote.
+  const agentTasks = [...producerOf].filter(([n]) => consumedPkgs.has(n)).map(([pkg, producer]) => {
+    const cons = [...new Set(consumers.filter((c) => c.pkg === pkg).map((c) => c.repo))];
+    const t = ag.sharedApiChange(producer, cons);
+    const money = (x) => Math.round(tokenCost(x, agentCfg) * 100) / 100;
+    return {
+      task: `Change the API of ${pkg} and update ${cons.length} consumer${cons.length === 1 ? '' : 's'}`, pkg, producer, consumers: cons,
+      polyrepo: { sessions: t.poly.sessions, prs: t.polyPrs, inputTokens: Math.round(t.poly.input), outputTokens: Math.round(t.poly.output), cost: money(t.poly) },
+      monorepo: { sessions: t.mono.sessions, prs: t.monoPrs, inputTokens: Math.round(t.mono.input), outputTokens: Math.round(t.mono.output), cost: money(t.mono) },
+    };
+  });
+  const agentCommits = repos.map((r) => ({ repo: r.name, commits: r.commits.length, agent: r.commits.filter(isAgentCommit).length }));
+  const agentCommitTotal = agentCommits.reduce((s, x) => s + x.agent, 0);
+  const allCommits = agentCommits.reduce((s, x) => s + x.commits, 0);
+
   return {
     version: 1,
     generatedAt: now,
@@ -636,6 +673,12 @@ export function analyze(config) {
     bugs: bugs.map((b, i) => ({ id: `B${i + 1}`, ...b })),
     coordinated, duplicatedTooling,
     cost: scenarios,
+    agent: {
+      model: agentCfg.model, prices: agentCfg.prices, pricesSource: agentCfg.pricesSource, pricesRetrieved: AGENT_PRICES_RETRIEVED,
+      usdToCurrency: agentCfg.usdToCurrency, assumptions: agentCfg.assumptions,
+      tasks: agentTasks,
+      commits: { total: allCommits, agent: agentCommitTotal, share: allCommits ? round(agentCommitTotal / allCommits, 3) : 0, perRepo: agentCommits },
+    },
     migration: {
       recommendedTool, languages: langs,
       toolOptions: options, whyMigrate: reasons,
@@ -659,6 +702,33 @@ export function toolOptionsMarkdown(m) {
   }
   out.push('', '**Sources**', '');
   for (const x of toolSources(src, m.toolOptions[0].total)) out.push(`- [${x.name}](${x.url}) (${x.publisher}, retrieved ${x.retrieved}; **${x.role}**). ${x.metric}. Covers: ${x.covers}.`);
+  return out;
+}
+
+const tok = (n) => (n >= 1e6 ? `${round(n / 1e6, 1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n)));
+const usd = (n, cfg) => `${cfg.usdToCurrency === 1 ? '$' : ''}${n.toFixed(2)}`;
+
+export function agentMarkdown(r) {
+  const ag = r.agent;
+  if (!ag) return [];
+  const e = r.cost.expected;
+  const out = ['## Agent tax', '',
+    `What the same overhead costs when a coding agent does it instead of a person, priced at \`${ag.model}\` (${ag.pricesSource}: input ${ag.prices.input}, output ${ag.prices.output}, cache read ${ag.prices.cacheRead}, cache write ${ag.prices.cacheWrite} USD per million tokens). This is a second view of the same events, not an addition to the polyrepo tax above.`, '',
+    `**Agent tax in this window (expected):** ${usd(e.totals.agent.cost, ag)} — ${e.totals.agent.sessions} agent sessions, ${tok(e.totals.agent.inputTokens)} input tokens (mostly cache reads), ${tok(e.totals.agent.outputTokens)} output tokens. **Annualized:** ${usd(r.cost.low.totals.agent.annualCost, ag)} – ${usd(r.cost.high.totals.agent.annualCost, ag)} (expected ${usd(e.totals.agent.annualCost, ag)}); a monorepo removes about ${usd(e.totals.agent.annualSavings, ag)}/year.`, '',
+    ...(e.totals.agent.annualCost < e.totals.annualCost * 0.05 ? [`Token spend is under 5% of the human estimate (${usd(e.totals.agent.annualCost, ag)} vs ${Math.round(e.totals.annualCost).toLocaleString('en-US')} ${r.rates.currency}/year): agents make this overhead cheap to do, but each extra session still ends in a pull request a person reviews.`, ''] : []),
+    '| Cost driver | Events | Agent sessions | Input tokens | Output tokens | Agent cost (window) | Annualized | Monorepo removes |', '|---|---:|---:|---:|---:|---:|---:|---:|'];
+  for (const l of e.lines) out.push(`| ${l.label} | ${l.count} | ${l.agent.sessions} | ${tok(l.agent.inputTokens)} | ${tok(l.agent.outputTokens)} | ${usd(l.agent.cost, ag)} | ${usd(l.agent.annualCost, ag)} | ${Math.round(l.agent.savingsShare * 100)}% |`);
+  out.push(`| **Total** | | **${e.totals.agent.sessions}** | **${tok(e.totals.agent.inputTokens)}** | **${tok(e.totals.agent.outputTokens)}** | **${usd(e.totals.agent.cost, ag)}** | **${usd(e.totals.agent.annualCost, ag)}** | **${usd(e.totals.agent.annualSavings, ag)}/yr** |`, '');
+  if (ag.tasks.length) {
+    out.push('### One task, both layouts', '', 'An agent changes a shared package\'s API and updates every consumer. In the polyrepo it needs a session per repo plus a release; in a monorepo it is one session and one PR, with a larger context.', '');
+    out.push('| Task | Layout | Sessions | PRs | Input tokens | Output tokens | Cost |', '|---|---|---:|---:|---:|---:|---:|');
+    for (const t of ag.tasks) {
+      out.push(`| ${t.task} | polyrepo | ${t.polyrepo.sessions} | ${t.polyrepo.prs} | ${tok(t.polyrepo.inputTokens)} | ${tok(t.polyrepo.outputTokens)} | ${usd(t.polyrepo.cost, ag)} |`);
+      out.push(`| | monorepo | ${t.monorepo.sessions} | ${t.monorepo.prs} | ${tok(t.monorepo.inputTokens)} | ${tok(t.monorepo.outputTokens)} | ${usd(t.monorepo.cost, ag)} |`);
+    }
+    out.push('');
+  }
+  out.push(`**Agent-written commits in the window:** ${ag.commits.agent} of ${ag.commits.total} (${round(ag.commits.share * 100)}%), from co-author trailers, "Generated with" footers and agent author names.`);
   return out;
 }
 
@@ -697,6 +767,8 @@ export function renderMarkdown(r) {
     md.push(`| ${k} | ${label} | ${money(s.totals.cost)} | ${money(s.totals.annualCost)} | ${money(s.totals.annualSavings)} | ${pb[k] === null ? '—' : `${pb[k]} mo`} |`);
   }
   md.push('');
+
+  md.push(...agentMarkdown(r), '');
 
   md.push('## Bugs attributable to repo boundaries', '');
   if (!r.bugs.length) md.push('None found in this window.', '');
@@ -769,6 +841,11 @@ export function renderMarkdown(r) {
   md.push('| Assumption | Value |', '|---|---|');
   for (const [k, v] of Object.entries(r.assumptions)) md.push(`| \`${k}\` | ${v} |`);
   md.push(`| \`developerHourly\` | ${money(r.rates.developerHourly)} |`, `| \`ciPerMinute\` | ${cur}${r.rates.ciPerMinute} |`, '');
+  if (r.agent) {
+    md.push(`**Agent assumptions** (\`agent.assumptions\`, model \`${r.agent.model}\`):`, '', '| Assumption | Value |', '|---|---|');
+    for (const [k, v] of Object.entries(r.agent.assumptions)) md.push(`| \`${k}\` | ${v} |`);
+    md.push('');
+  }
   md.push('| Repo | Commits | CI minutes/commit | CI source |', '|---|---:|---:|---|');
   for (const repo of r.repos) md.push(`| ${repo.name} | ${repo.commits} | ${round(repo.ci.minutesPerCommit)} | ${repo.ci.source} |`);
   md.push('');
@@ -792,6 +869,7 @@ function parseArgs(argv) {
     else if (a === '--overrides') opts.overrides = next();
     else if (a === '--now') opts.now = next();
     else if (a === '--public') (opts.publicPackages ??= []).push(next());
+    else if (a === '--agent-model') opts.agentModel = next();
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`);
     else opts.repos.push(a);
   }
@@ -811,6 +889,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     if (opts.since) config.since = opts.since;
     if (opts.now) config.now = opts.now;
     if (opts.publicPackages) config.publicPackages = opts.publicPackages.includes('*') ? true : [...(Array.isArray(config.publicPackages) ? config.publicPackages : []), ...opts.publicPackages];
+    if (opts.agentModel) config.agent = { ...config.agent, model: opts.agentModel };
     config.rates = { ...config.rates };
     if (opts.rate) config.rates.developerHourly = opts.rate;
     if (opts.ciRate) config.rates.ciPerMinute = opts.ciRate;
@@ -828,6 +907,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     const e = report.cost.expected.totals;
     console.log(`wrote ${path.join(out, 'polyrepo-tax-report')}.{md,json,html}`);
     console.log(`expected: ${e.hours} dev hours + ${e.ciMinutes} CI minutes = ${report.rates.currency} ${e.cost} in ${report.window.days} days; ${report.bugs.length} candidate bugs`);
+    console.log(`agent view (${report.agent.model}): ${e.agent.sessions} sessions, ${e.agent.inputTokens} input + ${e.agent.outputTokens} output tokens = USD ${e.agent.cost.toFixed(2)} in ${report.window.days} days`);
     for (const p of report.problems) console.error(`WARN: ${p}`);
   } catch (err) {
     console.error(`polyrepo-tax: ${err.message}`);

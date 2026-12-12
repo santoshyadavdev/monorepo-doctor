@@ -8,6 +8,7 @@ import { analyze, renderMarkdown, toolOptions, whyMigrate, MONOREPO_TOOLS, isFix
 import { renderHtml, markdownToHtml, independentSignals, toolSources } from '../skills/polyrepo-tax/scripts/render-html.mjs';
 import { monthRanges, completeRanges, fetchRepo } from '../skills/polyrepo-tax/scripts/fetch-ci.mjs';
 import { makeFixture } from '../fixtures/polyrepo/make-fixture.mjs';
+import { session, orientTokens, tokenCost, resolveAgentConfig, isAgentCommit, agentEvents, DEFAULT_AGENT_ASSUMPTIONS } from '../skills/polyrepo-tax/scripts/agent-cost.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'polyrepo-tax-'));
 const { repos } = makeFixture(root);
@@ -117,7 +118,7 @@ test('reports missing repos as data problems instead of failing', () => {
 
 test('markdown report carries the range, bugs, assumptions and migration inputs', () => {
   const md = renderMarkdown(report);
-  for (const s of ['# Polyrepo Tax Report', '**Annualized:**', 'dependency-regression', '## Migration plan inputs', 'docs-site', '## Assumptions', '`react`']) {
+  for (const s of ['# Polyrepo Tax Report', '## Agent tax', 'One task, both layouts', '**Agent assumptions**', '**Annualized:**', 'dependency-regression', '## Migration plan inputs', 'docs-site', '## Assumptions', '`react`']) {
     assert.ok(md.includes(s), `missing ${s}`);
   }
 });
@@ -131,13 +132,61 @@ test('html report is self-contained, escaped and embeds the plan', () => {
   assert.match(html, /^<!doctype html>/);
   assert.doesNotMatch(html, /<script[^>]+src=|<link[^>]+href=|https?:\/\/(?!github\.com|monorepo\.tools|20\d\d\.stateofjs\.com|www\.thoughtworks\.com)/, 'no external resources');
   for (const s of ['Tool options', 'Why migrate', 'monorepo.tools/compare']) assert.ok(html.includes(s), `missing ${s}`);
-  for (const s of ['Polyrepo tax per year, expected', 'dependency-regression', 'data-filter="high"', 'docs-site', '<strong>Phase 0</strong>', 'prefers-color-scheme: dark']) {
+  for (const s of ['Agent tax per year, expected', 'claude-opus-5-5', 'Polyrepo tax per year, expected', 'dependency-regression', 'data-filter="high"', 'docs-site', '<strong>Phase 0</strong>', 'prefers-color-scheme: dark']) {
     assert.ok(html.includes(s), `missing ${s}`);
   }
   assert.equal((html.match(/>Migration plan</g) ?? []).length, 1, 'plan heading is not duplicated');
   const hostile = structuredClone(report);
   hostile.bugs[0].title = '<img src=x onerror=alert(1)>';
   assert.ok(!renderHtml(hostile).includes('<img src=x'), 'commit text is escaped');
+});
+
+test('agent session tokens: linear context growth, one cache write per new token', () => {
+  const a = { ...DEFAULT_AGENT_ASSUMPTIONS, systemPromptTokens: 10_000, outputTokensPerTurn: 1000 };
+  assert.deepEqual(session(20_000, 4, a), { sessions: 1, input: 4 * (10_000 + 10_000), cacheWrite: 30_000, cacheRead: 50_000, output: 4000 });
+  assert.equal(orientTokens(0, a), a.orientBaseTokens);
+  assert.equal(orientTokens(1e9, a), a.orientCapTokens, 'orientation is capped');
+  const cfg = resolveAgentConfig({ model: 'claude-sonnet-5-5' });
+  assert.equal(tokenCost({ cacheWrite: 1e6, cacheRead: 1e6, output: 1e6 }, cfg), 2.5 + 0.1 + 10);
+  assert.throws(() => resolveAgentConfig({ model: 'some-other-model' }), /agent\.prices/);
+  assert.equal(resolveAgentConfig({ model: 'mine', prices: { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 1.25 } }).pricesSource, 'config');
+});
+
+test('agent commits are detected from trailers, footers and author names', () => {
+  const c = (authorName, body = '') => ({ authorName, authorEmail: 'x@example.com', body });
+  assert.ok(isAgentCommit(c('Dana', 'Co-authored-by: Claude <noreply@anthropic.com>')));
+  assert.ok(isAgentCommit(c('Dana', '🤖 Generated with [Claude Code](https://claude.com/claude-code)')));
+  assert.ok(isAgentCommit(c('Copilot', 'Co-authored-by: copilot-swe-agent[bot] <x>')));
+  assert.ok(isAgentCommit(c('devin-ai-integration[bot]')));
+  assert.ok(!isAgentCommit(c('renovate[bot]')), 'dependency bots are not coding agents');
+  assert.ok(!isAgentCommit(c('Dana', 'Co-authored-by: Sam <sam@example.com>')));
+});
+
+test('agent tax: every driver priced, monorepo cheaper for the shared-API task, model choice changes money only', () => {
+  const e = report.cost.expected;
+  const line = (k) => e.lines.find((l) => l.key === k);
+  assert.equal(line('bumps').agent.sessions, 3, 'one session per costed bump');
+  assert.equal(line('duplicatedTooling').agent.sessions, 2, 'one per extra copy');
+  assert.equal(line('duplicated-fix').agent.sessions, 3, 'one per repo the bug spans');
+  assert.equal(line('cross-repo-fix').agent.cost, 0);
+  assert.equal(e.totals.agent.sessions, e.lines.reduce((s, l) => s + l.agent.sessions, 0));
+  assert.ok(report.cost.low.totals.agent.cost <= e.totals.agent.cost && e.totals.agent.cost <= report.cost.high.totals.agent.cost);
+  assert.ok(e.totals.agent.annualSavings > 0 && e.totals.agent.annualSavings <= e.totals.agent.annualCost);
+  const [task] = report.agent.tasks;
+  assert.deepEqual([task.producer, task.consumers], ['ui-lib', ['web-app', 'admin-app']]);
+  assert.deepEqual([task.polyrepo.sessions, task.polyrepo.prs, task.monorepo.sessions, task.monorepo.prs], [4, 4, 1, 1]);
+  assert.ok(task.monorepo.inputTokens < task.polyrepo.inputTokens && task.monorepo.cost < task.polyrepo.cost);
+  assert.equal(report.agent.commits.agent, 0);
+  const haiku = analyze({ ...config, agent: { model: 'claude-haiku-5-5' } });
+  assert.equal(haiku.cost.expected.totals.agent.inputTokens, e.totals.agent.inputTokens, 'tokens do not depend on price');
+  assert.ok(haiku.cost.expected.totals.agent.cost < e.totals.agent.cost);
+  assert.equal(haiku.cost.expected.totals.cost, e.totals.cost, 'the human tax is unchanged');
+});
+
+test('coordination overhead never goes negative, even when the monorepo context is very noisy', () => {
+  const cfg = resolveAgentConfig({ assumptions: { monorepoNoiseFactor: 50 } });
+  const t = agentEvents(cfg, () => 100).coordination(['a', 'b']);
+  for (const v of Object.values(t)) assert.ok(v >= 0);
 });
 
 test('markdownToHtml escapes HTML and renders tables and code', () => {
