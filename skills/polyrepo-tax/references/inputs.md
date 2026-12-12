@@ -10,6 +10,7 @@ Ask for anything below that the user has not given, in **one** message. Offer th
 | Loaded developer cost per hour | 100 USD | Salary + benefits + overhead ÷ working hours. Ask for their number; teams often use 75–150 USD. |
 | CI price per minute | 0.008 USD | GitHub-hosted 2-core Linux list price at the time of writing. Ask for theirs: larger runners, macOS, self-hosted and plan discounts all differ. |
 | Currency | USD | Set `rates.currency`; the report prints it. |
+| Agent model and prices | `claude-opus-5-5` list prices | For the agent tax: the model their coding agents run, or their own `prices` per million tokens. Set `agent` in the config (see agent-cost-model.md). |
 | Packages also used outside these repos | none | Packages published for other teams or open source keep releasing after a migration, so their releases are not costed. Put them in `publicPackages` (or `true` for all). |
 
 To expand "all repos in org X": `gh repo list X --limit 1000 --no-archived --json nameWithOwner,pushedAt`. Show the list and ask which to include. Do not guess team membership.
@@ -42,6 +43,7 @@ Write `$W/polyrepo-tax.config.json`. Paths are relative to the config file.
   "publicPackages": [],
   "rates": { "developerHourly": 100, "ciPerMinute": 0.008, "currency": "USD" },
   "assumptions": {},
+  "agent": { "model": "claude-opus-5-5" },
   "ci": "ci.json"
 }
 ```

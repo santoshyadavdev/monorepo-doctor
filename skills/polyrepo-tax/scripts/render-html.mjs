@@ -143,6 +143,33 @@ export function renderHtml(r, { plan } = {}) {
       return `<tr${k === 'expected' ? ' class="row-em"' : ''}><td>${k}</td><td>${label}</td><td class="n">${fmt.full(s.cost)}</td><td class="n">${fmt.full(s.annualCost)}</td><td class="n">${fmt.full(s.annualSavings)}</td><td class="n">${pb[k] === null ? '—' : `${pb[k]} mo`}</td></tr>`;
     }).join('')}</tbody></table>`;
 
+  // Agent lens: the same events priced as agent sessions and tokens.
+  const ag = r.agent;
+  const tok = (n) => (n >= 1e6 ? `${(Math.round(n / 1e5) / 10)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(Math.round(n)));
+  // Agent money in its effective currency: USD unless agent.usdToCurrency converted it.
+  const usd = (n) => (ag?.currency && ag.currency !== 'USD' ? `${ag.currency} ${Number(n).toFixed(2)}` : `$${Number(n).toFixed(2)}`);
+  const at0 = e.totals.agent;
+  const agentHtml = ag && at0 ? `<h2>Agent tax</h2>
+<p class="muted">The same overhead done by a coding agent instead of a person, priced at <code>${esc(ag.model)}</code> (${esc(ag.pricesSource)}: ${esc(ag.prices.input)} input · ${esc(ag.prices.output)} output · ${esc(ag.prices.cacheRead)} cache read · ${esc(ag.prices.cacheWrite)} cache write, USD per million tokens). A second view of the same events, not added to the tax above.</p>
+<div class="stats">
+  <div class="tile"><div class="tile-label">Agent tax per year, expected</div><div class="tile-value">${esc(usd(at0.annualCost))}</div><div class="tile-note">${esc(usd(r.cost.low.totals.agent.annualCost))} – ${esc(usd(r.cost.high.totals.agent.annualCost))} · monorepo removes ${esc(usd(at0.annualSavings))}</div></div>
+  <div class="tile"><div class="tile-label">Agent sessions (window)</div><div class="tile-value">${num(at0.sessions)}</div><div class="tile-note">agent runs whose output a person reviews</div></div>
+  <div class="tile"><div class="tile-label">Tokens (window)</div><div class="tile-value">${esc(tok(at0.inputTokens + at0.outputTokens))}</div><div class="tile-note">${esc(tok(at0.inputTokens))} input, mostly cache reads · ${esc(tok(at0.outputTokens))} output</div></div>
+  <div class="tile"><div class="tile-label">Agent-written commits</div><div class="tile-value">${ag.commits.agent}</div><div class="tile-note">${Math.round(ag.commits.share * 1000) / 10}% of ${num(ag.commits.total)} commits in the window</div></div>
+</div>
+${ag.tasks.length ? `<h3>One task, both layouts</h3>
+<p class="muted">An agent changes a shared package's API and updates every consumer: a session per repo plus a release in the polyrepo; one session and one PR, with a larger context, in a monorepo.</p>
+<div class="table-wrap"><table><thead><tr><th>Task</th><th>Layout</th><th class="n">Sessions</th><th class="n">PRs</th><th class="n">Input tokens</th><th class="n">Output tokens</th><th class="n">Cost</th></tr></thead><tbody>
+${ag.tasks.map((t) => `<tr><td rowspan="2">${esc(t.task)}</td><td>polyrepo</td><td class="n">${t.polyrepo.sessions}</td><td class="n">${t.polyrepo.prs}</td><td class="n">${esc(tok(t.polyrepo.inputTokens))}</td><td class="n">${esc(tok(t.polyrepo.outputTokens))}</td><td class="n">${esc(usd(t.polyrepo.cost))}</td></tr><tr class="row-em"><td>monorepo</td><td class="n">${t.monorepo.sessions}</td><td class="n">${t.monorepo.prs}</td><td class="n">${esc(tok(t.monorepo.inputTokens))}</td><td class="n">${esc(tok(t.monorepo.outputTokens))}</td><td class="n">${esc(usd(t.monorepo.cost))}</td></tr>`).join('')}
+</tbody></table></div>` : ''}
+<details><summary>Agent cost by driver</summary><div class="table-wrap"><table><thead><tr><th>Cost driver</th><th class="n">Events</th><th class="n">Sessions</th><th class="n">Input tokens</th><th class="n">Output tokens</th><th class="n">Cost (window)</th><th class="n">Annualized</th><th class="n">Monorepo removes</th></tr></thead><tbody>
+${e.lines.map((l) => `<tr><td>${esc(l.label)}</td><td class="n">${l.count}</td><td class="n">${l.agent.sessions}</td><td class="n">${esc(tok(l.agent.inputTokens))}</td><td class="n">${esc(tok(l.agent.outputTokens))}</td><td class="n">${esc(usd(l.agent.cost))}</td><td class="n">${esc(usd(l.agent.annualCost))}</td><td class="n">${Math.round(l.agent.savingsShare * 100)}%</td></tr>`).join('')}
+</tbody></table></div></details>
+<details><summary>Agent assumptions</summary><div class="table-wrap"><table><thead><tr><th>Assumption</th><th class="n">Value</th></tr></thead><tbody>
+${Object.entries(ag.assumptions).map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td class="n">${esc(v)}</td></tr>`).join('')}
+<tr><td><code>usdToCurrency</code></td><td class="n">${esc(ag.usdToCurrency)} ${ag.currency && ag.currency !== 'USD' ? `(USD → ${esc(ag.currency)})` : '(not set: USD)'}</td></tr>
+</tbody></table></div></details>` : '';
+
   // Drawn with CSS: the half-filled circle glyph renders inconsistently across fonts.
   const confIcon = { high: '<span class="dot dot-high" aria-hidden="true"></span>', medium: '<span class="dot dot-medium" aria-hidden="true"></span>', low: '<span class="dot dot-low" aria-hidden="true"></span>' };
   const bugCards = r.bugs.map((b) => `<details class="bug" data-conf="${b.confidence}">
@@ -319,6 +346,8 @@ ${r.problems.length ? `<p class="verdict verdict-no"><strong>Data problems:</str
 <details><summary>Table view</summary><div class="table-wrap">${costTable}</div></details>
 <h3>Scenarios</h3>
 <div class="table-wrap">${scenarioTable}</div>
+
+${agentHtml}
 
 <h2>Bugs attributable to repo boundaries</h2>
 ${r.bugs.length ? `<div class="filters" role="group" aria-label="Filter by confidence">
